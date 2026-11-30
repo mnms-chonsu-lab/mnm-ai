@@ -40,6 +40,8 @@ class Settings:
     guide_embed_cache: str = ""
     # AI 호출 기록 DB (`inference_log` INSERT 전용 계정). 비우면 기록하지 않음 (로그 줄만 남김)
     log_db_url: str = ""
+    # 모델 관리(ADM-10)용 MLflow 주소 (같은 Docker 네트워크의 http://mlflow:5000). 비우면 코드 기본값으로만 돈다
+    mlflow_uri: str = ""
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -55,6 +57,7 @@ class Settings:
             guide_kb_path=os.getenv("GUIDE_KB_PATH", ""),
             guide_embed_cache=os.getenv("GUIDE_EMBED_CACHE", ""),
             log_db_url=os.getenv("AI_LOG_DB_URL", ""),
+            mlflow_uri=os.getenv("MLFLOW_TRACKING_URI", ""),
         )
 
     def timeout_for(self, feature: str) -> float:

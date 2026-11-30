@@ -16,6 +16,8 @@ AI 기능 6개를 내부 API로 여는 FastAPI 서버입니다. `services/api`(S
 | `inference_log.py` | AI 호출 기록 → DB `inference_log` (백그라운드 쓰기) |
 | `call_window.py` | 최근 5분 호출 수·실패 수 (`/health` `calls_5m`, 알람용) |
 | `config.py` | 환경변수 |
+| `model_admin.py` | 모델 관리(ADM-10): MLflow 운영 버전 읽기·승격·되돌리기, 대체 경로 켜기/끄기 |
+| `admin_schema.py` | 모델 관리 입출력 형식 → `schemas/model_admin.json` |
 
 기능 로직은 새로 만들지 않고 `agents/`·`inference/`의 진입 함수를 `common.call_ai`로 감싸 부릅니다.
 
@@ -27,6 +29,7 @@ AI 기능 6개를 내부 API로 여는 FastAPI 서버입니다. `services/api`(S
 | `POST /ai/behavior` | `behavior_yolo11s.analyze_video` | `video_url` → 임시 파일 |
 | `POST /ai/guide` | `guide_rag.guide` | `GUIDE_KB_PATH` 조항 목록 사용 |
 | `POST /ai/summary` | `receiver_copilot.summarize` | JSON 그대로 |
+| `GET /ai/admin/models` · `POST /ai/admin/models/{feature}/serving` · `POST /ai/admin/models/{feature}/rollback` · `PUT /ai/admin/settings` | `model_admin.ModelAdmin` | 아래 "모델 관리" |
 | `GET /health` | — | 토큰 없이 열림. 불러온 모델 버전과 못 불러온 이유, `inference_log` 기록 상태, 최근 5분 호출 수·실패 수(`calls_5m`) |
 
 ## 실행
@@ -55,6 +58,7 @@ curl localhost:8000/health
 | `AI_LOAD_PART_CHECK` · `AI_LOAD_BEHAVIOR` | `1` | `0`이면 그 모델을 불러오지 않음 |
 | `GUIDE_KB_PATH` | 없음 | 방역 안내 게시 조항 파일 (JSON·JSONL). 없거나 못 읽으면 `/ai/guide`는 503 `LLM-FAIL` (`not_loaded`), 파일은 있는데 조항 0개면 404 `RAG-NONE` |
 | `GUIDE_EMBED_CACHE` | 없음 | 조항 임베딩 캐시 파일 |
+| `MLFLOW_TRACKING_URI` | 없음 | 모델 관리(ADM-10)용 MLflow 주소 (스테이징 `http://mlflow:5000`). 비우면 코드 기본값(v2 설정)으로만 돌고, 어드민 목록은 `registry.status=unavailable` |
 | `AI_LOG_DB_URL` | 없음 | `inference_log` 기록 DB 주소 (`postgresql://계정:비밀번호@호스트:5432/DB`). INSERT 전용 계정. 비우면 DB에 기록하지 않고 로그 줄만 남김 |
 
 기능 모듈이 쓰는 키(`OPENAI_API_KEY`, `BEHAVIOR_WEIGHTS`, `PART_FALLBACK_VISION` 등)는 각 폴더 README를 봅니다.
@@ -114,6 +118,42 @@ curl localhost:8000/health
 - `X-Request-Id`를 보내면 응답 헤더와 호출 로그(`mnm_ai.calls`)에 그대로 남깁니다.
 - 서버 시간 제한으로 504를 돌려준 호출은 기록 1건만 남깁니다 (뒤에서 끝난 작업은 기록하지 않음).
 - 호출 기록은 지금 로그로만 남깁니다. `inference_log` 테이블 기록은 다음 PR.
+
+## 모델 관리 (ADM-10, mnm-dev#71)
+
+어드민(A-S07) → 백엔드 `/api/admin/models` → 이 서버 `/ai/admin/*` → MLflow 순서로 부릅니다. 백엔드는 MLflow·서버 재시작을 몰라도 됩니다. 형식: `schemas/model_admin.json`.
+
+| 주소 | 하는 일 | 응답 |
+| --- | --- | --- |
+| `GET /ai/admin/models` | 모델별 MLflow 버전·지표·설정, `@serving`·`@previous`, 서버가 실제 적용한 버전(`applied_version`), 대체 경로 상태 | `models_response` |
+| `POST /ai/admin/models/{feature}/serving` `{"version":"1"}` | 승격: `@previous` ← 지금 운영 버전, `@serving` ← 고른 버전 → **재시작 없이 바로 적용** | `model` |
+| `POST /ai/admin/models/{feature}/rollback` | 되돌리기: `@previous` 버전으로 승격과 같게 | `model` |
+| `PUT /ai/admin/settings` `{"part_fallback_vision":false}` | 부위 확인 대체·재확인 경로(OpenAI Vision) 켜기/끄기. MLflow 태그에 남겨 재시작 뒤에도 유지 | `settings` |
+
+- `feature`: `part_check` · `behavior`. 내부 토큰(`X-Internal-Token`) 필요. 추론이 아니라 `inference_log`에는 남기지 않습니다. 누가 바꿨는지(감사 로그)는 백엔드가 남깁니다
+- **버전 = 설정 묶음.** 부위 확인은 제로샷이라 버전마다 설정(`mnm.second_opinion` · `mnm.match_threshold`)만 다르고, 승격하면 다음 요청부터 바로 바뀝니다. 처리 중인 요청은 끝난 뒤 바뀝니다(`part_lock`)
+- 행동 인식은 가중치가 이미지 안에 있어서, 지금 올라온 가중치와 같은 버전만 고를 수 있습니다. 다른 버전은 `switchable: false`, 승격하면 409 `not_switchable`
+- 바꾸기는 MLflow에 먼저 남긴 뒤 적용합니다. MLflow에 못 남기면 503이고 아무것도 바뀌지 않습니다
+- 서버 시작 때 `@serving` 설정과 대체 경로 태그를 읽습니다. MLflow가 꺼져 있으면 코드 기본값(`second_opinion=true`, 기준 0.0, 대체 경로는 `PART_FALLBACK_VISION`)으로 켜집니다
+- 부위 확인 호출 기록 `result_summary` 끝에 적용 버전이 붙습니다 (`match=True fallback=False cfg=v2`). 어드민 AI 로그에서 승격 효과를 바로 볼 수 있습니다
+
+화면에 쓰기 좋은 지표 키 (부위 확인 v1·v2가 같은 405장으로 비교됨):
+
+| 키 | 뜻 |
+| --- | --- |
+| `eval405_pass_rate_requested_part` | 맞는 부위 통과율 (v1 0.886 · v2 0.936) |
+| `eval405_false_pass_rate_other_part` | 다른 부위 잘못 통과율 (v1 0.038 · v2 0.053) |
+| `test_macro_f1` | 행동 인식 시험 Macro F1 (0.857) |
+
+| 상태 | `detail.reason` |
+| --- | --- |
+| 401 | `unauthorized` |
+| 404 | `not_found` (모르는 모델·버전) |
+| 409 | `not_switchable` (가중치가 다른 버전) · `no_previous` (되돌릴 버전 없음) · `not_available` (OpenAI 키 없음) |
+| 422 | `bad_request` |
+| 503 | `registry_unavailable` · `registry_error` (MLflow) |
+
+- 오류 본문: `{ "code": "MODEL-ADMIN-FAIL", "message", "detail": { "reason" } }`
 
 ## 테스트
 

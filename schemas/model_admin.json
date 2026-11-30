@@ -1,0 +1,498 @@
+{
+  "endpoints": {
+    "GET /ai/admin/models": {
+      "response": "models_response"
+    },
+    "POST /ai/admin/models/{feature}/serving": {
+      "request": "serving_request",
+      "response": "model"
+    },
+    "POST /ai/admin/models/{feature}/rollback": {
+      "response": "model"
+    },
+    "PUT /ai/admin/settings": {
+      "request": "settings_request",
+      "response": "settings"
+    }
+  },
+  "serving_request": {
+    "additionalProperties": false,
+    "properties": {
+      "version": {
+        "description": "운영 버전으로 올릴 MLflow 모델 버전 번호 (예: \"2\")",
+        "title": "Version",
+        "type": "string"
+      }
+    },
+    "required": [
+      "version"
+    ],
+    "title": "ServingRequest",
+    "type": "object"
+  },
+  "settings_request": {
+    "additionalProperties": false,
+    "properties": {
+      "part_fallback_vision": {
+        "description": "부위 확인 대체·재확인 경로(OpenAI Vision) 켜기/끄기",
+        "title": "Part Fallback Vision",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "part_fallback_vision"
+    ],
+    "title": "SettingsRequest",
+    "type": "object"
+  },
+  "models_response": {
+    "$defs": {
+      "Model": {
+        "additionalProperties": false,
+        "properties": {
+          "feature": {
+            "enum": [
+              "part_check",
+              "behavior"
+            ],
+            "title": "Feature",
+            "type": "string"
+          },
+          "name": {
+            "description": "MLflow 등록 모델 이름",
+            "title": "Name",
+            "type": "string"
+          },
+          "serving_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "MLflow @serving 별칭 버전",
+            "title": "Serving Version"
+          },
+          "previous_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "MLflow @previous 별칭 버전 (되돌리기 대상)",
+            "title": "Previous Version"
+          },
+          "applied_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "AI 서버가 지금 실제로 적용한 버전. null = 코드 기본값",
+            "title": "Applied Version"
+          },
+          "versions": {
+            "items": {
+              "$ref": "#/$defs/Version"
+            },
+            "title": "Versions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "feature",
+          "name",
+          "serving_version",
+          "previous_version",
+          "applied_version",
+          "versions"
+        ],
+        "title": "Model",
+        "type": "object"
+      },
+      "Registry": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "description": "MLflow 연결 상태. unavailable 이어도 추론은 그대로 돈다",
+            "enum": [
+              "ok",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "unavailable 이유: not_configured · registry_unavailable · registry_error",
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "status",
+          "reason"
+        ],
+        "title": "Registry",
+        "type": "object"
+      },
+      "Settings": {
+        "additionalProperties": false,
+        "properties": {
+          "part_fallback_vision": {
+            "description": "대체·재확인 경로가 지금 켜져 있는지 (서버 실제 상태)",
+            "title": "Part Fallback Vision",
+            "type": "boolean"
+          },
+          "part_fallback_available": {
+            "description": "켤 수 있는지 (OpenAI 키 있음)",
+            "title": "Part Fallback Available",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "part_fallback_vision",
+          "part_fallback_available"
+        ],
+        "title": "Settings",
+        "type": "object"
+      },
+      "Version": {
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "description": "MLflow 모델 버전 번호",
+            "title": "Version",
+            "type": "string"
+          },
+          "model_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "버전 태그 model_version (inference_log.model_version 과 같은 이름)",
+            "title": "Model Version"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "버전 설명 또는 학습·평가 run 이름",
+            "title": "Description"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "등록 시각 (ISO-8601 UTC)",
+            "title": "Created At"
+          },
+          "metrics": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "description": "연결된 run 의 지표 그대로. 화면에 쓸 키는 README 표 참고",
+            "title": "Metrics",
+            "type": "object"
+          },
+          "condition": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "지표 측정 조건 (run 태그 mnm.condition)",
+            "title": "Condition"
+          },
+          "config": {
+            "additionalProperties": true,
+            "description": "부위 확인: second_opinion·match_threshold / 행동 인식: weights_sha256",
+            "title": "Config",
+            "type": "object"
+          },
+          "switchable": {
+            "description": "운영 버전으로 고를 수 있는지. false = 가중치가 달라 이미지 배포 필요",
+            "title": "Switchable",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "version",
+          "model_version",
+          "description",
+          "created_at",
+          "metrics",
+          "condition",
+          "config",
+          "switchable"
+        ],
+        "title": "Version",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "registry": {
+        "$ref": "#/$defs/Registry"
+      },
+      "models": {
+        "items": {
+          "$ref": "#/$defs/Model"
+        },
+        "title": "Models",
+        "type": "array"
+      },
+      "settings": {
+        "$ref": "#/$defs/Settings"
+      }
+    },
+    "required": [
+      "registry",
+      "models",
+      "settings"
+    ],
+    "title": "ModelsResponse",
+    "type": "object"
+  },
+  "model": {
+    "$defs": {
+      "Version": {
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "description": "MLflow 모델 버전 번호",
+            "title": "Version",
+            "type": "string"
+          },
+          "model_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "버전 태그 model_version (inference_log.model_version 과 같은 이름)",
+            "title": "Model Version"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "버전 설명 또는 학습·평가 run 이름",
+            "title": "Description"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "등록 시각 (ISO-8601 UTC)",
+            "title": "Created At"
+          },
+          "metrics": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "description": "연결된 run 의 지표 그대로. 화면에 쓸 키는 README 표 참고",
+            "title": "Metrics",
+            "type": "object"
+          },
+          "condition": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "지표 측정 조건 (run 태그 mnm.condition)",
+            "title": "Condition"
+          },
+          "config": {
+            "additionalProperties": true,
+            "description": "부위 확인: second_opinion·match_threshold / 행동 인식: weights_sha256",
+            "title": "Config",
+            "type": "object"
+          },
+          "switchable": {
+            "description": "운영 버전으로 고를 수 있는지. false = 가중치가 달라 이미지 배포 필요",
+            "title": "Switchable",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "version",
+          "model_version",
+          "description",
+          "created_at",
+          "metrics",
+          "condition",
+          "config",
+          "switchable"
+        ],
+        "title": "Version",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "feature": {
+        "enum": [
+          "part_check",
+          "behavior"
+        ],
+        "title": "Feature",
+        "type": "string"
+      },
+      "name": {
+        "description": "MLflow 등록 모델 이름",
+        "title": "Name",
+        "type": "string"
+      },
+      "serving_version": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "MLflow @serving 별칭 버전",
+        "title": "Serving Version"
+      },
+      "previous_version": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "MLflow @previous 별칭 버전 (되돌리기 대상)",
+        "title": "Previous Version"
+      },
+      "applied_version": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "AI 서버가 지금 실제로 적용한 버전. null = 코드 기본값",
+        "title": "Applied Version"
+      },
+      "versions": {
+        "items": {
+          "$ref": "#/$defs/Version"
+        },
+        "title": "Versions",
+        "type": "array"
+      }
+    },
+    "required": [
+      "feature",
+      "name",
+      "serving_version",
+      "previous_version",
+      "applied_version",
+      "versions"
+    ],
+    "title": "Model",
+    "type": "object"
+  },
+  "settings": {
+    "additionalProperties": false,
+    "properties": {
+      "part_fallback_vision": {
+        "description": "대체·재확인 경로가 지금 켜져 있는지 (서버 실제 상태)",
+        "title": "Part Fallback Vision",
+        "type": "boolean"
+      },
+      "part_fallback_available": {
+        "description": "켤 수 있는지 (OpenAI 키 있음)",
+        "title": "Part Fallback Available",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "part_fallback_vision",
+      "part_fallback_available"
+    ],
+    "title": "Settings",
+    "type": "object"
+  },
+  "error": {
+    "additionalProperties": false,
+    "properties": {
+      "code": {
+        "const": "MODEL-ADMIN-FAIL",
+        "title": "Code",
+        "type": "string"
+      },
+      "message": {
+        "title": "Message",
+        "type": "string"
+      },
+      "detail": {
+        "additionalProperties": true,
+        "description": "reason: unauthorized(401) · bad_request(422) · not_found(404) · not_switchable·no_previous·not_available(409) · registry_unavailable·registry_error(503)",
+        "title": "Detail",
+        "type": "object"
+      }
+    },
+    "required": [
+      "code",
+      "message",
+      "detail"
+    ],
+    "title": "AdminError",
+    "type": "object"
+  }
+}
