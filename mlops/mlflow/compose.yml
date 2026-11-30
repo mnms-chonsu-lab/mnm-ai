@@ -1,7 +1,8 @@
 # MLflow 트래킹 서버 (스테이징). 서버에서는 /root/mnm-mlflow/compose.yml 로 둔다.
 # - 외부로 열지 않는다: 서버 안 127.0.0.1:5000 에만 묶고, 화면은 SSH 터널로 본다 (README)
 # - 기록(DB)·파일(가중치·설정)은 볼륨 mlflow-data 하나에 둔다
-# - API·AI 서버와 네트워크를 나눈다. 서비스 요청 흐름과 관계없다
+# - 모델 관리(ADM-10): AI 서버가 운영 버전(@serving)을 읽고 바꾸도록 API·AI 네트워크(mnm_default)에도
+#   별칭 mlflow 로 붙는다 (mnm-dev#71). 외부·nginx 로는 여전히 열지 않는다
 services:
   mlflow:
     image: ghcr.io/mlflow/mlflow:v3.18.0
@@ -21,6 +22,14 @@ services:
       - mlflow-data:/mlflow
     mem_limit: 768m   # 작업 공간 측정 약 470MB (PSS, 2개 프로세스). 제안값, 실측으로 조정
     restart: unless-stopped
+    networks:
+      default: {}
+      mnm_default:
+        aliases: [mlflow]   # AI 서버에서 http://mlflow:5000 (--allowed-hosts 의 mlflow:* 와 같게)
+
+networks:
+  mnm_default:
+    external: true   # /root/mnm (API·AI·nginx) 가 만든 네트워크
 
 volumes:
   mlflow-data:

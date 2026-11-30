@@ -150,9 +150,11 @@ def register(client: MlflowClient, name: str, run_id: str, artifact: str, tags: 
         mv = client.create_model_version(name, f"runs:/{run_id}/{artifact}", run_id=run_id, tags=tags)
         print(f"  등록: {name} v{mv.version}")
     # 별칭 2개: serving(지금 서비스 중) + inference_log.model_version 과 같은 이름
-    for alias in ("serving", tags["model_version"]):
+    # serving 은 처음 한 번만. 이후는 어드민 승격·되돌리기(ADM-10)가 바꾸므로 다시 실행해도 덮어쓰지 않는다
+    aliases = ["serving"] if "serving" not in client.get_registered_model(name).aliases else []
+    for alias in aliases + [tags["model_version"]]:
         client.set_registered_model_alias(name, alias, mv.version)
-    print(f"  별칭: @serving, @{tags['model_version']} → v{mv.version}")
+    print(f"  별칭: {', '.join('@' + a for a in aliases + [tags['model_version']])} → v{mv.version}")
 
 
 def main() -> int:

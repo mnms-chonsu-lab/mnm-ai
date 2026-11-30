@@ -52,6 +52,8 @@ from .errors import ServingError, status_for  # noqa: E402
 from .fetch import FetchError, fetch, suffix_of, to_tempfile  # noqa: E402
 from .call_window import FAILURE_STATUSES, CallWindow  # noqa: E402
 from .inference_log import InferenceLogWriter  # noqa: E402
+from .admin_schema import ServingRequest, SettingsRequest  # noqa: E402
+from .model_admin import AdminError, MlflowRegistry, ModelAdmin, vision_factory_for  # noqa: E402
 from .models import Models, load_models  # noqa: E402
 
 logger = logging.getLogger("mnm_ai.serving")
@@ -62,6 +64,8 @@ PATH_FEATURE = {
     "/ai/stt": "stt", "/ai/route": "route", "/ai/part-check": "part_check",
     "/ai/behavior": "behavior", "/ai/guide": "guide", "/ai/summary": "summary",
 }
+ADMIN_PREFIX = "/ai/admin/"
+ADMIN_ERROR = "MODEL-ADMIN-FAIL"  # 모델 관리 오류 코드 (백엔드는 status·reason 으로 화면 문구를 정한다)
 MAX_AUDIO_BYTES = 25 * 1024 * 1024  # 60초 webm·m4a 여유 (제안값, 실측으로 조정)
 
 
@@ -75,8 +79,14 @@ def _error(feature: str, status: int, reason: str, message: str, **extra) -> JSO
     return JSONResponse(status_code=status, content=body)
 
 
+def _admin_error(status: int, reason: str, message: str, **extra) -> JSONResponse:
+    return JSONResponse(status_code=status,
+                        content={"code": ADMIN_ERROR, "message": message, "detail": {"reason": reason, **extra}})
+
+
 def create_app(settings: Optional[Settings] = None, models: Optional[Models] = None,
-               log_writer: Optional[InferenceLogWriter] = None) -> FastAPI:
+               log_writer: Optional[InferenceLogWriter] = None,
+               admin: Optional[ModelAdmin] = None) -> FastAPI:
     settings = settings or Settings.from_env()
 
     @asynccontextmanager
@@ -88,10 +98,18 @@ def create_app(settings: Optional[Settings] = None, models: Optional[Models] = N
         app.state.models = models if models is not None else await run_in_threadpool(load_models, settings)
         app.state.log_writer = log_writer if log_writer is not None else InferenceLogWriter(settings.log_db_url)
         app.state.calls = CallWindow()
+        if admin is not None:
+            app.state.admin = admin
+        else:
+            registry = MlflowRegistry(settings.mlflow_uri) if settings.mlflow_uri else None
+            app.state.admin = ModelAdmin(app.state.models, registry, behavior_version=behavior_mod.MODEL_VERSION,
+                                         vision_factory=vision_factory_for(app.state.models))
+            await run_in_threadpool(app.state.admin.bootstrap)
         if not app.state.log_writer.enabled:
             logger.warning("AI_LOG_DB_URL 이 비어 있어 inference_log 를 DB에 기록하지 않습니다")
         yield
         await run_in_threadpool(app.state.log_writer.close)
+        app.state.admin.close()
         app.state.models.close()
 
     app = FastAPI(title="mnm-ai 내부 API", version="0.1.0", lifespan=lifespan,
@@ -111,11 +129,19 @@ def create_app(settings: Optional[Settings] = None, models: Optional[Models] = N
         feature = PATH_FEATURE.get(request.url.path, "route")
         # 입력값은 개인정보가 있을 수 있어 넣지 않는다 (위치·종류만)
         errors = [{"loc": list(e.get("loc", [])), "type": e.get("type")} for e in exc.errors()]
+        if request.url.path.startswith(ADMIN_PREFIX):
+            return _admin_error(422, "bad_request", "요청 형식 오류", errors=errors)
         return _error(feature, 422, "bad_request", "요청 형식 오류", errors=errors)
 
     @app.exception_handler(_Unauthorized)
     async def _unauthorized(request: Request, exc: "_Unauthorized"):
+        if request.url.path.startswith(ADMIN_PREFIX):
+            return _admin_error(401, "unauthorized", "내부 토큰이 없거나 맞지 않음")
         return _error(exc.feature, 401, "unauthorized", "내부 토큰이 없거나 맞지 않음")
+
+    @app.exception_handler(AdminError)
+    async def _admin(request: Request, exc: AdminError):
+        return _admin_error(exc.status, exc.reason, exc.message)
 
     async def run(request: Request, feature: str, model_version: str, input_kind: str,
                   fn: Callable[[], Any], summarize_fn: Callable[[Any], str] = lambda r: "ok") -> JSONResponse:
@@ -217,10 +243,14 @@ def create_app(settings: Optional[Settings] = None, models: Optional[Models] = N
             embedder = need(models, models.embedder, "part_check", "부위 확인 모델")
             data = fetch_or_raise(models, "part_check", body.image_url, settings.max_image_bytes)
             with models.part_lock:
-                return check_part(data, body.requested_part, embedder, vision=models.vision)
+                # 운영 버전 설정(재확인·기준값)과 대체 경로는 모델 관리(ADM-10)에서 바뀐다. 잠금 안에서 읽어 한 요청 안에서는 같다
+                cfg = request.app.state.admin.part
+                return check_part(data, body.requested_part, embedder, vision=models.vision,
+                                  threshold=cfg.threshold, second_opinion=cfg.second_opinion)
 
+        cfg_tag = f" cfg=v{request.app.state.admin.part.version}" if request.app.state.admin.part.version else ""
         return await run(request, "part_check", part_mod.MODEL_VERSION, "image", fn,
-                         lambda r: f"match={r.match} fallback={r.fallback}")
+                         lambda r: f"match={r.match} fallback={r.fallback}{cfg_tag}")
 
     @app.post("/ai/behavior", dependencies=auth, tags=["AI 내부"])
     async def behavior(request: Request, body: BehaviorRequest):
@@ -256,6 +286,27 @@ def create_app(settings: Optional[Settings] = None, models: Optional[Models] = N
     async def summary(request: Request, body: SummaryRequest):
         return await run(request, "summary", summary_mod.MODEL_VERSION, "json", lambda: summarize(body),
                          lambda r: f"missing={len(r.missing)}")
+
+    # ------------------------------------------------------------------ 모델 관리 (ADM-10)
+    # 추론이 아니라 inference_log 에 남기지 않는다. 누가 바꿨는지(감사 로그)는 백엔드가 남긴다
+    def a(request: Request) -> ModelAdmin:
+        return request.app.state.admin
+
+    @app.get("/ai/admin/models", dependencies=auth, tags=["모델 관리"])
+    async def admin_models(request: Request):
+        return await run_in_threadpool(a(request).snapshot)
+
+    @app.post("/ai/admin/models/{feature}/serving", dependencies=auth, tags=["모델 관리"])
+    async def admin_promote(request: Request, feature: str, body: ServingRequest):
+        return await run_in_threadpool(a(request).promote, feature, body.version)
+
+    @app.post("/ai/admin/models/{feature}/rollback", dependencies=auth, tags=["모델 관리"])
+    async def admin_rollback(request: Request, feature: str):
+        return await run_in_threadpool(a(request).rollback, feature)
+
+    @app.put("/ai/admin/settings", dependencies=auth, tags=["모델 관리"])
+    async def admin_settings(request: Request, body: SettingsRequest):
+        return await run_in_threadpool(a(request).set_fallback, body.part_fallback_vision)
 
     return app
 
